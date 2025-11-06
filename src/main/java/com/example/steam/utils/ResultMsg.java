@@ -63,6 +63,8 @@ public class ResultMsg {
 
     public final static ResultMsg PASS_NOT_EQUAL=new ResultMsg("522","两次密码不一致");
 
+    public final static ResultMsg PASS_WEAK=new ResultMsg("523","密码强度不足，至少8位，包含大小写字母、数字和特殊字符");
+
     private String code;
 
     private Object msg;

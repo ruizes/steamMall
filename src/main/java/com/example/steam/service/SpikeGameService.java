@@ -20,6 +20,8 @@ import com.example.steam.vo.LoginUser;
 import com.example.steam.vo.SpikeGameDetail;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.redisson.api.RLock;
+import org.redisson.api.RedissonClient;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.ApplicationContext;
 import org.springframework.stereotype.Service;
@@ -67,6 +69,9 @@ public class SpikeGameService {
 
     @Autowired
     ApplicationContext applicationContext;
+
+    @Autowired
+    RedissonClient redissonClient;
 
     /**
      * 更新秒杀游戏
@@ -250,22 +255,51 @@ public class SpikeGameService {
         if (!spikePath.equals(path)){
             return ResultMsg.SPIKE_PATH_ERROR;
         }
-        long stock=redisService.decKey(SpikeGameKey.SPIKE_STOCK,SpikeGameKey.SPIKE_STOCK_KEY+spikeId);
-        if (stock<0){
-            return ResultMsg.STOCK_IS_NULL;
+        
+        // 使用Redisson公平锁，防止超卖
+        String lockKey = "spike:game:" + spikeId;
+        RLock lock = redissonClient.getFairLock(lockKey);
+        boolean isLocked = false;
+        try {
+            // 尝试获取锁，最多等待10秒，自动续期
+            isLocked = lock.tryLock(10, -1, java.util.concurrent.TimeUnit.SECONDS);
+            if (!isLocked) {
+                return ResultMsg.SPIKE_ING;
+            }
+            
+            // 双重校验库存
+            long stock=redisService.decKey(SpikeGameKey.SPIKE_STOCK,SpikeGameKey.SPIKE_STOCK_KEY+spikeId);
+            if (stock<0){
+                return ResultMsg.STOCK_IS_NULL;
+            }
+            
+            List<Long> containsGames=redisService.getList(UserKey.CONTAINS_GAMES,UserKey.CONTAINS_KEY+loginUser.getEmail(),Long.class);
+            SpikeGameDetail spikeGameDetail=spikeGameService.findOneSpikeGameDetail(spikeId);
+            if (containsGames.contains(spikeGameDetail.getGameId())){
+                // 恢复库存
+                redisService.incrKey(SpikeGameKey.SPIKE_STOCK,SpikeGameKey.SPIKE_STOCK_KEY+spikeId);
+                return ResultMsg.GAME_HAD;
+            }
+            
+            SpikeShopCart spikeShopCart=spikeShopCartService.findSpikeShopCart(loginUser.getEmail(),spikeId);
+            if (spikeShopCart!=null){
+                // 恢复库存
+                redisService.incrKey(SpikeGameKey.SPIKE_STOCK,SpikeGameKey.SPIKE_STOCK_KEY+spikeId);
+                return ResultMsg.SPIKE_REPEAT;
+            }
+            
+            spikeShopCart=new SpikeShopCart(loginUser.getEmail(),spikeId);
+            mqProducer.productEvent(new Event(EventType.SPIKE_GAME).setEtrMsg(Event.SPIKE,RedisService.beanToString(spikeShopCart)));
+            return ResultMsg.SUCCESS(spikeShopCart);
+            
+        } catch (InterruptedException e) {
+            log.error("秒杀获取锁失败", e);
+            return ResultMsg.FAILURE("秒杀失败，请稍后重试");
+        } finally {
+            if (isLocked && lock.isHeldByCurrentThread()) {
+                lock.unlock();
+            }
         }
-        List<Long> containsGames=redisService.getList(UserKey.CONTAINS_GAMES,UserKey.CONTAINS_KEY+loginUser.getEmail(),Long.class);
-        SpikeGameDetail spikeGameDetail=spikeGameService.findOneSpikeGameDetail(spikeId);
-        if (containsGames.contains(spikeGameDetail.getGameId())){
-            return ResultMsg.GAME_HAD;
-        }
-        SpikeShopCart spikeShopCart=spikeShopCartService.findSpikeShopCart(loginUser.getEmail(),spikeId);
-        if (spikeShopCart!=null){
-            return ResultMsg.SPIKE_REPEAT;
-        }
-        spikeShopCart=new SpikeShopCart(loginUser.getEmail(),spikeId);
-        mqProducer.productEvent(new Event(EventType.SPIKE_GAME).setEtrMsg(Event.SPIKE,RedisService.beanToString(spikeShopCart)));
-        return ResultMsg.SUCCESS(spikeShopCart);
     }
 
     /**

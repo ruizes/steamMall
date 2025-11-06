@@ -75,10 +75,15 @@ public class UserService {
         if (!newPass.equals(confimPass)){
             return ResultMsg.PASS_NOT_EQUAL;
         }
-        String finalPass=Md5PassUtil.secondMd5(newPass,user.getSalt());
+        // 密码强度校验
+        if (!BCryptPassUtil.isStrongPassword(newPass)) {
+            return ResultMsg.PASS_WEAK;
+        }
+        String finalPass=BCryptPassUtil.encodePassword(newPass);
         user.setPassword(finalPass);
         redisService.set(UserKey.USER_ID,email,user);
         ((UserService) applicationContext.getBean("userService")).updateUser(user);
+        log.info("用户密码修改成功，邮箱：{}", email);
         return ResultMsg.SUCCESS;
     }
 
@@ -158,9 +163,9 @@ public class UserService {
         String finalImageUrl=fileUploadUtil.handleMultipartFile(file);
         Image image=new Image(finalImageUrl,"avatar","avatar");
         long newImageId=imageService.addImage(image);
-        String salt=UUIDUtil.randomUUID().substring(0,6);
-        String finalPass=Md5PassUtil.secondMd5(password,salt);
-        User newUser=new User(nickName,email,salt,finalPass,newImageId,city,introduction,isAdmin);
+        // 使用BCrypt加密密码
+        String finalPass=BCryptPassUtil.encodePassword(password);
+        User newUser=new User(nickName,email,"",finalPass,newImageId,city,introduction,isAdmin);
         ((UserService) applicationContext.getBean("userService")).addUser(newUser);
         return ResultMsg.SUCCESS;
     }
@@ -192,8 +197,8 @@ public class UserService {
             return ResultMsg.HAD_Login;
         }
 
-        String finalPassword=Md5PassUtil.secondMd5(password,user.getSalt());
-        if (!finalPassword.equals(user.getPassword())){
+        // 使用BCrypt验证密码
+        if (!BCryptPassUtil.matches(password, user.getPassword())){
             return ResultMsg.PASS_ERROR;
         }
         if (user.getIsAdmin()!=User.ISADMIN){
@@ -233,7 +238,7 @@ public class UserService {
             return ResultMsg.USER_NO;
         }
         String newPassword= UUIDUtil.randomUUID().substring(0,7);
-        String finalPassword=Md5PassUtil.md5Conver(newPassword,user.getSalt());
+        String finalPassword=BCryptPassUtil.encodePassword(newPassword);
         user.setPassword(finalPassword);
         redisService.set(UserKey.USER_ID,email,user);
         ((UserService)applicationContext.getBean("userService")).updateUser(user);
@@ -404,7 +409,7 @@ public class UserService {
      * @return
      */
     public ResultMsg handleLogin(String email, String password,HttpServletRequest request,HttpServletResponse response) {
-        log.error(email+" "+password);
+        log.info("用户登录请求，邮箱：{}", email);
         String cookieId=redisService.get(CookieKey.EMAIL,email,String.class);
         Cookie cookie=findCookie(request);
         if (StringUtils.isNotEmpty(cookieId) && cookie == null){
@@ -416,13 +421,16 @@ public class UserService {
          */
         User user=((UserService)applicationContext.getBean("userService")).findByEmail(email);
         if (user == null){
+            log.warn("登录失败，邮箱不存在：{}", email);
             return ResultMsg.NO_EMAIL;
         }
-        String finalPass= Md5PassUtil.secondMd5(password,user.getSalt());
-        if (!finalPass.equals(user.getPassword())){
+        // 使用BCrypt验证密码
+        if (!BCryptPassUtil.matches(password, user.getPassword())){
+            log.warn("登录失败，密码错误：{}", email);
             return ResultMsg.PASS_ERROR;
         }
         cookieIsNullAndCreate(request,response,user);
+        log.info("用户登录成功，邮箱：{}", email);
         return ResultMsg.LOGIN_SUCCESS;
     }
 
@@ -446,13 +454,14 @@ public class UserService {
             return ResultMsg.CODE_ERROR;
         }
         /**
-         * 随机昵称，salt值，两次MD5密码加密
+         * 随机昵称，使用BCrypt加密密码
          */
         String nickName= UUIDUtil.randomUUID().substring(0,5);
-        String salt= UUIDUtil.randomUUID().substring(0,6);
-        String finalPass=Md5PassUtil.md5Conver(password,salt);
-        User newUser=new User(nickName,email,salt,finalPass);
+        // BCrypt自动生成盐，无需单独存储
+        String finalPass=BCryptPassUtil.encodePassword(password);
+        User newUser=new User(nickName,email,"",finalPass);
         ((UserService) applicationContext.getBean("userService")).addUser(newUser);
+        log.info("用户注册成功，邮箱：{}", email);
         return ResultMsg.REGISTER_SUCCESS;
     }
 
